@@ -2,13 +2,16 @@ using Dapper;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.Extensions;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Caching.Memory;
 using OceanSwimmer.Api.Helpers;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Globalization;
 using System.Security.Claims;
 using System.Text;
+using System.Threading.RateLimiting;
 
 
 // ✅ Read connection string first — needed in Google OAuth closure below
@@ -120,6 +123,28 @@ builder.Services.AddAuthentication(options =>
 
 builder.Services.AddAuthorization();
 
+builder.Services.AddMemoryCache();
+
+// Safety net against burst scraping (see the 2026-07-06 incident: a 12-IP
+// cluster full-dumped 1,137 of our 1,555 races in under an hour). This is a
+// *global* cap, not per-IP — the point is protecting SQL Server from
+// aggregate load, since a distributed scraper spreads requests across many
+// IPs. Combined with the raceId result cache below, real users should never
+// notice this; it only kicks in once repeated full-race pulls start piling
+// up faster than the cache can absorb them.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.AddFixedWindowLimiter("search", opt =>
+    {
+        opt.PermitLimit = 100;
+        opt.Window = TimeSpan.FromSeconds(10);
+        opt.QueueLimit = 0;
+        opt.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+    });
+});
+
 builder.Services.AddHostedService(sp =>
     new LeaderboardRefreshService(
         connStr!,
@@ -181,6 +206,7 @@ app.UseRouting();
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 
 // ---------------------------------------------------------------------------
@@ -1078,6 +1104,7 @@ app.MapGet("/sitemap.xml", async () =>
 
 app.MapGet("/swims/search", async (
     HttpContext httpCtx,
+    IMemoryCache cache,
     string? forename,
     string? surname,
     string? race,
@@ -1105,6 +1132,38 @@ app.MapGet("/swims/search", async (
         pageSize = Math.Clamp(pageSize, 1, 750);        // name search — headroom for common surnames
 
     int offset = (page - 1) * pageSize;
+
+    // Full-race views (raceId set, no name/free-text filter) are the case that
+    // gets hammered — either by scrapers pulling every race, or by genuine
+    // referral traffic all landing on the same popular race (e.g. Ice Cold
+    // Classic). The result set is the same for everyone asking, and doesn't
+    // change until new results are loaded, so it's a good cache candidate.
+    // Bounded cardinality: raceId × category × gender × page/pageSize combos.
+    bool cacheable = raceId.HasValue
+        && string.IsNullOrWhiteSpace(forename)
+        && string.IsNullOrWhiteSpace(surname)
+        && string.IsNullOrWhiteSpace(race);
+
+    string? cacheKey = cacheable
+        ? $"racesearch:{raceId}:{category}:{gender}:{page}:{pageSize}"
+        : null;
+
+    if (cacheable && cache.TryGetValue(cacheKey!, out List<object>? cachedResults) && cachedResults != null)
+    {
+        await LogSearchAsync(
+            "swims", httpCtx,
+            forename: forename, surname: surname, race: race, raceId: raceId,
+            category: category, gender: gender, page: page, pageSize: pageSize,
+            resultCount: cachedResults.Count);
+
+        return Results.Ok(new
+        {
+            page,
+            pageSize,
+            count = cachedResults.Count,
+            results = cachedResults
+        });
+    }
 
     var results = new List<object>();
 
@@ -1257,6 +1316,13 @@ app.MapGet("/swims/search", async (
         });
     }
 
+    if (cacheable)
+    {
+        // 30 min — long enough to absorb repeat/burst traffic on a race,
+        // short enough that a results correction shows up without a restart.
+        cache.Set(cacheKey!, results, TimeSpan.FromMinutes(30));
+    }
+
     await LogSearchAsync(
         "swims", httpCtx,
         forename: forename, surname: surname, race: race, raceId: raceId,
@@ -1270,7 +1336,8 @@ app.MapGet("/swims/search", async (
         count = results.Count,
         results
     });
-});
+})
+.RequireRateLimiting("search");
 
 // Secondary search — phonetically similar surnames (for logged-in swimmer checking own name)
 // e.g. Hanby → also returns Hamby rows
@@ -1373,7 +1440,8 @@ app.MapGet("/swims/search-similar", async (HttpContext httpCtx, string forename,
         resultCount: results.Count);
 
     return Results.Ok(new { count = results.Count, results });
-});
+})
+.RequireRateLimiting("search");
 
 // ---------------------------------------------------------------------------
 // LEADERBOARD ENDPOINTS

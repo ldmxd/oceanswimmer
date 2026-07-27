@@ -198,7 +198,12 @@
             #resultsTable_wrapper { font-size: 13px; }
         }
 
-        /* ── Horizontal scroll containers for wide tables on any screen ── */
+        /* ── Horizontal scroll containers for wide tables on any screen ──
+           #resultsTable_wrapper deliberately excluded: DataTables' own
+           scrollX (see the DataTable init below) already wraps the header
+           and body in synced internal scroll containers. Adding a second
+           overflow-x:auto around the whole thing here made the header row
+           desync from the body when scrolling. */
         #raceList,
         #lb-alltime-wrap,
         #lb-seasonal-wrap,
@@ -206,10 +211,10 @@
         #lb-races-seasonal-wrap,
         #lb-loyalty-wrap,
         #lb-podium-wrap,
-        #lb-podium-seasonal-wrap,
-        #resultsTable_wrapper {
+        #lb-podium-seasonal-wrap {
             overflow-x: auto;
         }
+
 
         /* ── Claim button ───────────────────────────────────────────── */
         .claim-btn {
@@ -637,17 +642,17 @@
             <tr>
                 <th>Race</th>
                 <th>Date</th>
-                <th>Distance</th>
+                <th>Dist</th>
                 <th>Time</th>
                 <th>Name</th>
-                <th>Category</th>
-                <th>Category Pos</th>
-                <th>Category %</th>
-                <th>Overall Pos</th>
-                <th>Overall %</th>
-                <th>Gender</th>
-                <th>Gender Pos</th>
-                <th>Gender %</th>
+                <th>Cat</th>
+                <th>Cat Pos</th>
+                <th>Cat %</th>
+                <th>Ovl Pos</th>
+                <th>Ovl %</th>
+                <th>Gen</th>
+                <th>Gen Pos</th>
+                <th>Gen %</th>
                 <th>Claim</th>
             </tr>
         </thead>
@@ -826,7 +831,7 @@
                 // 0 Race
                 {
                     data: "raceName",
-                    width: "22%",
+                    width: "33%",
                     render: function (data, type, row) {
                         return `<a href="#" class="race-link"
                                    data-raceid="${row.raceId}"
@@ -865,7 +870,7 @@
                 // 5 Category
                 {
                     data: "category",
-                    width: "10%",
+                    width: "6%",
                     render: function (data, type, row) {
                         if (data == null || data === '') return '–';
                         return `<a href="#" class="category-link"
@@ -875,21 +880,21 @@
                     }
                 },
                 // 6 Category Pos
-                { data: "categoryPosition", width: "4%" },
+                { data: "categoryPosition", width: "3%" },
                 // 7 Category %
-                { data: "categoryPercentile", width: "5%",
+                { data: "categoryPercentile", width: "4%",
                   render: d => d != null ? `${d.toFixed(2)}%` : "" },
                 // 8 Overall Pos
-                { data: "overallPosition", width: "4%" },
+                { data: "overallPosition", width: "3%" },
                 // 9 Overall %
-                { data: "overallPercentile", width: "5%",
+                { data: "overallPercentile", width: "4%",
                   render: d => d != null ? `${d.toFixed(2)}%` : "" },
                 // 10 Gender
-                { data: "gender", width: "4%" },
+                { data: "gender", width: "3%" },
                 // 11 Gender Pos
-                { data: "genderPosition", width: "4%" },
+                { data: "genderPosition", width: "3%" },
                 // 12 Gender %
-                { data: "genderPercentile", width: "5%",
+                { data: "genderPercentile", width: "4%",
                   render: d => d != null ? `${d.toFixed(2)}%` : "" },
                 // 13 Claim ★
                 {
@@ -977,6 +982,18 @@
         // stays scoped to that tab rather than sitting in the global search
         // row above the tabs.
         table.buttons().container().appendTo('#csvButtonContainer');
+
+        // With scrollX enabled, DataTables computes each column's pixel
+        // width once at draw time and never revisits it — resizing the
+        // browser window afterwards left the table exactly as wide as it
+        // was on the last draw (confirmed by forcing the wrapper narrower
+        // and checking header cell widths — they didn't move). Recompute
+        // on resize so the columns actually track the window width.
+        let resultsResizeTimer;
+        $(window).on('resize', function () {
+            clearTimeout(resultsResizeTimer);
+            resultsResizeTimer = setTimeout(() => table.columns.adjust(), 150);
+        });
 
 
         // ── Auth ─────────────────────────────────────────────────────
