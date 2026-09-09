@@ -1078,6 +1078,14 @@ app.MapGet("/sitemap.xml", async () =>
     sb.AppendLine("    <priority>1.0</priority>");
     sb.AppendLine("  </url>");
 
+    // Race archive — the crawlable index page into every /results/ page.
+    sb.AppendLine("  <url>");
+    sb.AppendLine("    <loc>https://oceanswimmer.com.au/archive</loc>");
+    sb.AppendLine($"    <lastmod>{DateTime.UtcNow:yyyy-MM-dd}</lastmod>");
+    sb.AppendLine("    <changefreq>weekly</changefreq>");
+    sb.AppendLine("    <priority>0.9</priority>");
+    sb.AppendLine("  </url>");
+
     var cutoff = DateTime.UtcNow.AddMonths(-6);
 
     foreach (var r in races)
@@ -1099,6 +1107,102 @@ app.MapGet("/sitemap.xml", async () =>
     sb.AppendLine("</urlset>");
 
     return Results.Text(sb.ToString(), "application/xml");
+});
+
+// ── Race archive ─────────────────────────────────────────────────────────
+// A real, server-rendered, crawlable page listing every race with genuine
+// <a href> links to each results page. Exists because the site had no
+// click-free path into the ~1,450 individual race pages other than
+// sitemap.xml — the "All Races" tab on the homepage only populates via a
+// JS fetch after a user clicks it, so Googlebot's standard render never
+// sees those links. This page gives Google (and people) a normal
+// link-crawlable route in, grouped by year. New races need no separate
+// step to appear here — same live-query approach as /sitemap.xml, just
+// cached briefly since the GROUP BY scans the whole results table.
+app.MapGet("/archive", async (IMemoryCache cache) =>
+{
+    const string cacheKey = "archive-html";
+    if (cache.TryGetValue(cacheKey, out string? cachedHtml) && cachedHtml != null)
+        return Results.Content(cachedHtml, "text/html");
+
+    using var conn = new SqlConnection(connStr);
+
+    var races = await conn.QueryAsync<(int RaceId, string RaceName, DateTime? RaceDate, decimal? Distance, int FinisherCount)>(
+        """
+        SELECT raceid,
+               MIN(RaceName) AS RaceName,
+               MAX(RaceDate) AS RaceDate,
+               MAX(Distance) AS Distance,
+               COUNT(*)      AS FinisherCount
+        FROM   dbo.vw_OceanSwims_Search
+        GROUP  BY raceid
+        """
+    );
+
+    var byYear = races
+        .OrderByDescending(r => r.RaceDate ?? DateTime.MinValue)
+        .GroupBy(r => r.RaceDate?.Year ?? 0)
+        .OrderByDescending(g => g.Key);
+
+    var sb = new StringBuilder();
+    sb.AppendLine("<!DOCTYPE html>");
+    sb.AppendLine("<html lang=\"en\">");
+    sb.AppendLine("<head>");
+    sb.AppendLine("<meta charset=\"utf-8\" />");
+    sb.AppendLine("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />");
+    sb.AppendLine($"<title>Race Archive — {races.Count()} Ocean Swims | OceanSwimmer</title>");
+    sb.AppendLine($"<meta name=\"description\" content=\"Browse all {races.Count()} ocean swim races on OceanSwimmer, from every year on record, with links straight to each race's results.\" />");
+    sb.AppendLine("<link rel=\"canonical\" href=\"https://oceanswimmer.com.au/archive\" />");
+    sb.AppendLine("<meta name=\"robots\" content=\"index, follow\" />");
+    sb.AppendLine("""
+        <style>
+            body { font-family: -apple-system, Segoe UI, Roboto, sans-serif; max-width: 900px; margin: 0 auto; padding: 20px; color: #222; }
+            h1 { font-size: 1.4rem; }
+            h2 { font-size: 1.1rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+            .year-nav { line-height: 2; margin: 1rem 0; }
+            .year-nav a { margin-right: 10px; }
+            ul { list-style: none; padding: 0; }
+            li { padding: 4px 0; border-bottom: 1px solid #f0f0f0; display: flex; gap: 10px; flex-wrap: wrap; }
+            .race-date { color: #666; min-width: 90px; }
+            .race-meta { color: #999; font-size: 0.85em; }
+            a { color: #0066cc; text-decoration: none; }
+            a:hover { text-decoration: underline; }
+        </style>
+        """);
+    sb.AppendLine("</head>");
+    sb.AppendLine("<body>");
+    sb.AppendLine("<p><a href=\"/\">&larr; Back to Race Results Search</a></p>");
+    sb.AppendLine($"<h1>Race Archive — {races.Count()} ocean swims</h1>");
+    sb.AppendLine("<p>Every race on OceanSwimmer, grouped by year. Pick a race for full results.</p>");
+
+    sb.AppendLine("<nav class=\"year-nav\">");
+    foreach (var g in byYear)
+        sb.AppendLine($"<a href=\"#y{g.Key}\">{(g.Key == 0 ? "Undated" : g.Key.ToString())}</a>");
+    sb.AppendLine("</nav>");
+
+    foreach (var g in byYear)
+    {
+        var yearLabel = g.Key == 0 ? "Undated" : g.Key.ToString();
+        sb.AppendLine($"<h2 id=\"y{g.Key}\">{yearLabel}</h2>");
+        sb.AppendLine("<ul>");
+        foreach (var r in g.OrderByDescending(r => r.RaceDate ?? DateTime.MinValue))
+        {
+            var slug = SlugHelper.GenerateSlug(r.RaceName);
+            var dateStr = r.RaceDate?.ToString("d MMM") ?? "";
+            var distStr = r.Distance != null ? $"{r.Distance}km · " : "";
+            sb.AppendLine(
+                $"<li><span class=\"race-date\">{dateStr}</span>" +
+                $"<a href=\"/results/{slug}-{r.RaceId}\">{System.Net.WebUtility.HtmlEncode(r.RaceName)}</a>" +
+                $"<span class=\"race-meta\">{distStr}{r.FinisherCount} finishers</span></li>");
+        }
+        sb.AppendLine("</ul>");
+    }
+
+    sb.AppendLine("</body></html>");
+
+    var html = sb.ToString();
+    cache.Set(cacheKey, html, TimeSpan.FromMinutes(60));
+    return Results.Content(html, "text/html");
 });
 
 

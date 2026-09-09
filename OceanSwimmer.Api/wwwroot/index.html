@@ -617,6 +617,11 @@
         <button class="tab-btn"         data-tab="leaderboards" onclick="showTab('leaderboards')">🏆 Leaderboards</button>
     </nav>
 
+    <!-- Plain, always-present link (not JS-gated like the "All Races" tab above) so
+         Googlebot's standard crawl/render has a real click-free path into every
+         race page, not just via sitemap.xml. See /archive in Program.cs. -->
+    <p style="margin:6px 0 0; font-size:13px;"><a href="/archive">Browse the full race archive &rarr;</a></p>
+
     <!-- ══ Results tab ══════════════════════════════════════════════ -->
     <div id="tab-results">
 
