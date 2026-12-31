@@ -478,14 +478,14 @@
     (async function init() {
         try {
             const r = await fetch('/auth/me');
-            if (!r.ok) { window.location.href = '/login/google'; return; }
+            if (!r.ok) { window.location.href = '/login.html?next=/rivalry.html'; return; }
             currentUser = await r.json();
             const _authSpan = document.getElementById('authName');
             const _authText = currentUser.name || currentUser.email || '';
             _authSpan.innerHTML = '<img src="/images/oceanswimmer-logo.png" alt="" style="width:28px;height:28px;vertical-align:middle;margin-right:8px;" />';
             _authSpan.appendChild(document.createTextNode(_authText));
         } catch {
-            window.location.href = '/login/google';
+            window.location.href = '/login.html?next=/rivalry.html';
             return;
         }
 

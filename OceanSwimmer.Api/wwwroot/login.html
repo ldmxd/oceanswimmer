@@ -235,7 +235,10 @@
             const data = await res.json();
 
             if (res.ok) {
-                window.location.href = '/';
+                // Back to the page that sent them here. Listed pages only, so a
+                // link can't use our sign-in to send people to another site.
+                const next = params.get('next');
+                window.location.href = ['/athlete.html', '/account.html', '/rivalry.html'].includes(next) ? next : '/';
             } else {
                 showMsg(data.error || 'Sign in failed.', 'error');
                 if (data.code === 'bad-login') {

@@ -322,6 +322,7 @@
     <span id="authName" class="auth-name"></span>
     <a href="/rivalry.html" class="back-link" style="margin-left:auto;">🥊 Rivalry</a>
     <a href="/account.html" class="back-link" style="margin-left:12px;">Account</a>
+    <a href="/admin/notify" id="adminLink" class="back-link" style="margin-left:12px; display:none;">Admin</a>
     <a href="/" class="back-link" style="margin-left:12px;">← Back to search</a>
 </div>
 
@@ -413,14 +414,15 @@
         // Check login
         try {
             const r = await fetch('/auth/me');
-            if (!r.ok) { window.location.href = '/login/google'; return; }
+            if (!r.ok) { window.location.href = '/login.html?next=/athlete.html'; return; }
             currentUser = await r.json();
+            if (currentUser.isAdmin) document.getElementById('adminLink').style.display = '';
             const _authSpan = document.getElementById('authName');
             const _authText = currentUser.name || currentUser.email || '';
             _authSpan.innerHTML = '<img src="/images/oceanswimmer-logo.png" alt="" style="width:28px;height:28px;vertical-align:middle;margin-right:8px;" />';
             _authSpan.appendChild(document.createTextNode(_authText));
         } catch {
-            window.location.href = '/login/google';
+            window.location.href = '/login.html?next=/athlete.html';
             return;
         }
 
