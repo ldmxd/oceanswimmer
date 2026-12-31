@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Claim your results – OceanSwimmer</title>
+    <meta name="robots" content="noindex" />
+    <!-- The address holds a private token: never pass it on to other sites, and keep analytics off this page -->
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" href="/images/favicon.ico" />
+    <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        body {
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+            background: #f3f4f6; margin: 0; padding: 1rem; color: #222;
+        }
+        .container { max-width: 600px; margin: 1.5rem auto; }
+        .page-header { display: flex; align-items: center; gap: 10px; margin-bottom: 1.2rem; color: inherit; text-decoration: none; }
+        h1 { margin: 0; font-size: 1.4rem; }
+        .card {
+            background: #fff; border-radius: 10px; padding: 1.1rem 1.3rem; margin-bottom: 0.8rem;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.06); border: 2px solid transparent;
+        }
+        .card.focus { border-color: #0066cc; }
+        .card h2 { margin: 0; font-size: 1.05rem; }
+        .details { font-size: 14px; color: #555; margin: 4px 0 12px; }
+        .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; min-height: 44px; }
+        button {
+            font: inherit; font-size: 15px; min-height: 44px; padding: 8px 18px; border-radius: 6px;
+            border: 1px solid #c5cad3; background: #fff; color: #333; cursor: pointer;
+        }
+        button.primary { background: #0066cc; border-color: #0066cc; color: #fff; font-weight: 600; }
+        button.link { border: 0; background: none; color: #0066cc; padding: 8px; }
+        button:disabled { opacity: .55; cursor: default; }
+        button:focus-visible, a:focus-visible { outline: 3px solid #7ab8ff; outline-offset: 2px; }
+        .ok { color: #08702f; font-weight: 600; }
+        .muted { color: #555; }
+        .err { color: #b91c1c; }
+        a { color: #0066cc; }
+        .footer { font-size: 14px; margin-top: 1.4rem; line-height: 2; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a href="/" class="page-header">
+        <img src="/images/favicon-32x32.png" alt="" width="28" height="28" />
+        <h1>OceanSwimmer</h1>
+    </a>
+    <p id="intro" role="status">Loading your results…</p>
+    <p id="bulk"></p>
+    <div id="list"></div>
+    <div class="footer" id="footer" hidden>
+        <a href="/athlete.html">See all my swims</a><br />
+        <button class="link" id="unsubLink" style="padding-left:0">Stop these emails</button>
+    </div>
+</div>
+
+<script>
+    const params = new URLSearchParams(location.search);
+    const token = params.get('t') || '';
+    const focusId = Number(params.get('r'));
+    const wantsNotMe = params.get('a') === 'notme';
+    const byId = id => document.getElementById(id);
+    let results = [];
+
+    function el(tag, text, cls) {
+        const e = document.createElement(tag);
+        if (text) e.textContent = text;
+        if (cls) e.className = cls;
+        return e;
+    }
+
+    function details(r) {
+        const date = r.raceDate && new Date(r.raceDate + 'T00:00:00')
+            .toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+        const pos = r.position && `Position ${r.position}${r.competitors ? ' of ' + r.competitors : ''}`;
+        return [date, r.raceTime, pos, r.category].filter(Boolean).join(' · ');
+    }
+
+    async function respond(r, action) {
+        const res = await fetch('/notify/respond', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token, oceanSwimsId: r.id, action })
+        });
+        if (!res.ok) throw new Error();
+        const before = r.state;
+        r.state = (await res.json()).state;
+        // One claim per race, so claiming or undoing also changes any others from that race
+        if (r.state === 'claimed')
+            results.forEach(o => { if (o !== r && o.raceId === r.raceId && o.state === 'open') o.state = 'raceclaimed'; });
+        else if (before === 'claimed')
+            results.forEach(o => { if (o !== r && o.raceId === r.raceId && o.state === 'raceclaimed') o.state = 'open'; });
+    }
+
+    function button(label, cls, r, action) {
+        const b = el('button', label, cls);
+        b.setAttribute('aria-label', `${label}: ${r.raceName}`);
+        b.onclick = async () => {
+            r.error = false;
+            b.closest('.actions').querySelectorAll('button').forEach(x => x.disabled = true);
+            try { await respond(r, action); } catch { r.error = true; }
+            render();
+        };
+        return b;
+    }
+
+    function render() {
+        const open = results.filter(r => r.state === 'open');
+        byId('intro').textContent = open.length
+            ? (open.length === 1 ? 'This result is under your name. Is it yours?' : `These ${open.length} results are under your name. Are they yours?`)
+            : 'All done, thanks. Nothing left to check.';
+
+        // Two people with the same name in one race need a person to choose
+        const perRace = {};
+        open.forEach(r => perRace[r.raceId] = (perRace[r.raceId] || 0) + 1);
+        const clear = open.filter(r => perRace[r.raceId] === 1);
+        byId('bulk').replaceChildren();
+        if (clear.length > 1) {
+            const b = el('button', clear.length === open.length
+                ? `They're all me, claim all ${clear.length}`
+                : `Claim the ${clear.length} with only one match per race`);
+            b.onclick = async () => {
+                document.querySelectorAll('#bulk button, #list button').forEach(x => x.disabled = true);
+                for (const [i, r] of clear.entries()) {
+                    b.textContent = `Claiming ${i + 1} of ${clear.length}…`;
+                    try { await respond(r, 'claim'); } catch { r.error = true; }
+                }
+                render();
+            };
+            byId('bulk').append(b);
+        }
+
+        byId('list').replaceChildren(...results.map(r => {
+            const card = el('div', '', 'card' + (r.id === focusId ? ' focus' : ''));
+            const actions = el('div', '', 'actions');
+            if (r.state === 'open') {
+                const notMeFirst = r.id === focusId && wantsNotMe;
+                actions.append(
+                    button("That's me, claim it", notMeFirst ? '' : 'primary', r, 'claim'),
+                    button('Not me', notMeFirst ? 'primary' : '', r, 'notme'));
+            } else if (r.state === 'claimed') {
+                actions.append(el('span', '✓ Claimed', 'ok'), button('Undo', 'link', r, 'undo'));
+            } else if (r.state === 'notme') {
+                actions.append(el('span', "Not you. We won't show it again.", 'muted'), button('Undo', 'link', r, 'undo'));
+            } else if (r.state === 'raceclaimed') {
+                actions.append(el('span', "You've claimed another result in this race.", 'muted'));
+            } else {
+                actions.append(el('span', 'Someone else has claimed this result.', 'muted'));
+            }
+            if (r.error) actions.append(el('span', "That didn't save. Please try again.", 'err'));
+            card.append(el('h2', r.raceName || 'Race result'), el('div', details(r), 'details'), actions);
+            return card;
+        }));
+    }
+
+    function showUnsubscribe() {
+        byId('bulk').replaceChildren(); byId('list').replaceChildren(); byId('footer').hidden = true;
+        byId('intro').textContent = 'Stop emailing you about results that might be yours?';
+        const b = el('button', 'Unsubscribe', 'primary');
+        b.onclick = async () => {
+            b.disabled = true;
+            try {
+                const res = await fetch('/notify/unsubscribe?t=' + encodeURIComponent(token), { method: 'POST' });
+                if (!res.ok) throw new Error();
+                byId('intro').textContent = "You're unsubscribed. You can turn these emails back on in your account settings.";
+                b.remove();
+            } catch {
+                byId('intro').textContent = "That didn't work. Please try again, or turn the emails off in your account settings.";
+                b.disabled = false;
+            }
+            byId('list').replaceChildren(Object.assign(el('a', 'Account settings'), { href: '/account.html' }));
+        };
+        byId('bulk').append(b);
+    }
+
+    async function load() {
+        if (params.has('unsubscribe')) return showUnsubscribe();
+        try {
+            const res = await fetch('/notify/results?t=' + encodeURIComponent(token));
+            if (res.status === 404) {
+                byId('intro').textContent = 'This link has expired or is incomplete. You can still claim results by signing in and searching for your name.';
+                byId('list').append(Object.assign(el('a', 'Sign in'), { href: '/login.html' }));
+                return;
+            }
+            if (!res.ok) throw new Error();
+            results = (await res.json()).results;
+            // Put the one they tapped in the email first
+            results.sort((a, b) => (b.id === focusId) - (a.id === focusId));
+            byId('footer').hidden = false;
+            render();
+        } catch {
+            byId('intro').textContent = "We couldn't load your results. Please refresh the page to try again.";
+        }
+    }
+
+    byId('unsubLink').onclick = showUnsubscribe;
+    load();
+</script>
+</body>
+</html>

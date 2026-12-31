@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Site stats – OceanSwimmer admin</title>
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="/images/favicon.ico" />
+    <style>
+        :root { --text: #191919; --muted: #666; --grid: #e6e6e6; --people: #257de0; --bots: #7b818a; --signups: #00a888; }
+        *, *::before, *::after { box-sizing: border-box; }
+        body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0 auto; padding: 1.5rem; max-width: 1240px; color: var(--text); }
+        nav { display: flex; gap: 18px; font-size: 14px; }
+        a { color: #0066cc; }
+        nav [aria-current] { color: var(--text); font-weight: 600; text-decoration: none; }
+        h1 { font-size: 1.5rem; margin: 1.2rem 0 .3rem; }
+        h2 { font-size: 1.05rem; margin: 2rem 0 .1rem; }
+        p { margin: 0 0 .6rem; }
+        .muted { color: var(--muted); font-size: 14px; }
+        .chart { position: relative; }
+        svg { display: block; width: 100%; }
+        svg text { font: 12px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: var(--muted); }
+        svg .value { fill: var(--text); font-weight: 600; }
+        .hit { fill: transparent; outline: none; }
+        .hit:hover, .hit:focus-visible { fill: rgba(0,0,0,.05); }
+        #tip { position: absolute; pointer-events: none; background: #fff; border: 1px solid #d5d5d5; border-radius: 6px;
+               box-shadow: 0 3px 12px rgba(0,0,0,.12); padding: 8px 10px; font-size: 13px; line-height: 1.5; white-space: nowrap; z-index: 2; }
+        .scroll { overflow-x: auto; margin-top: .6rem; }
+        table { border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+        th, td { padding: 7px 12px; border-bottom: 1px solid var(--grid); text-align: right; white-space: nowrap; }
+        th:first-child, td:first-child { text-align: left; padding-left: 0; }
+        thead th { color: var(--muted); font-weight: 600; }
+    </style>
+</head>
+<body>
+    <nav aria-label="Admin">
+        <a href="/">← Back to site</a>
+        <a href="/admin/notify">Emails</a>
+        <a href="/admin-searches.html" aria-current="page">Site stats</a>
+        <a href="/admin-logins.html">Logins</a>
+    </nav>
+    <h1>Site stats, last 4 months</h1>
+    <p class="muted" id="status" role="status">Loading…</p>
+    <div id="content" hidden>
+        <h2>New sign-ups</h2>
+        <p class="muted">Leaves out +test accounts and any that have since been deleted.</p>
+        <div class="chart" data-key="signups" data-color="--signups" data-label="New sign-ups"></div>
+        <h2>Searches by people</h2>
+        <div class="chart" data-key="humanSearches" data-color="--people" data-label="Searches by people"></div>
+        <h2>Visitors who searched</h2>
+        <div class="chart" data-key="humanVisitors" data-color="--people" data-label="Visitors who searched"></div>
+        <h2>Searches by bots</h2>
+        <p class="muted">On its own scale, so don't compare its bar heights with the charts above.</p>
+        <div class="chart" data-key="botSearches" data-color="--bots" data-label="Searches by bots"></div>
+        <h2>All the numbers</h2>
+        <div class="scroll"><table id="table"></table></div>
+    </div>
+
+<script>
+    const COLS = [
+        ['signups', 'Sign-ups'], ['signupsClaimed', 'Have claimed'],
+        ['humanSearches', 'Searches'], ['humanVisitors', 'Visitors'],
+        ['loggedInSearches', 'Signed-in searches'], ['loggedInUsers', 'Signed-in users'],
+        ['botSearches', 'Bots'], ['localSearches', 'Own testing'], ['totalLogged', 'All searches']
+    ];
+    const fmt = n => n == null ? '–' : Number(n).toLocaleString('en-AU');
+    const now = new Date();
+    const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const label = (m, long) => new Date(m + '-01T00:00:00').toLocaleDateString('en-AU', { month: long ? 'long' : 'short', year: 'numeric' });
+    // Year only where it's needed: the first month and each January
+    const axisLabel = (m, i) => i === 0 || m.endsWith('-01') ? label(m)
+        : new Date(m + '-01T00:00:00').toLocaleDateString('en-AU', { month: 'short' });
+    let rows = [];
+
+    const tip = document.createElement('div');
+    tip.id = 'tip';
+    tip.hidden = true;
+
+    function svg(tag, attrs, text) {
+        const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        if (text != null) e.textContent = text;
+        return e;
+    }
+
+    // Round axis steps: 1, 2 or 5 times a power of ten
+    function step(max) {
+        const raw = Math.max(max, 1) / 4, pow = 10 ** Math.floor(Math.log10(raw));
+        return Math.max(1, [1, 2, 5, 10].find(m => m * pow >= raw) * pow);
+    }
+
+    function draw(box) {
+        const key = box.dataset.key;
+        const color = getComputedStyle(document.documentElement).getPropertyValue(box.dataset.color);
+        const W = box.clientWidth, H = 210, left = 48, top = 22, bottom = 26, right = 12;
+        // Search logging started after sign-ups did: leave those months blank, not zero
+        const values = rows.map(r => r[key] ?? 0);
+        const max = Math.max(...values), st = step(max), yMax = Math.max(st, Math.ceil(max / st) * st);
+        const y = v => top + (H - top - bottom) * (1 - v / yMax);
+        const band = (W - left - right) / rows.length, bw = Math.min(24, band * 0.6);
+        const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'group', 'aria-label': box.dataset.label });
+
+        for (let v = 0; v <= yMax; v += st) {
+            s.append(svg('line', { x1: left, x2: W, y1: y(v), y2: y(v), stroke: v ? '#e6e6e6' : '#b5b5b5' }),
+                     svg('text', { x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, fmt(v)));
+        }
+
+        const every = Math.ceil(36 / band);   // skip month labels that would collide
+        const peak = values.indexOf(max), last = rows.length - 1;
+        rows.forEach((r, i) => {
+            const cx = left + band * (i + .5), h = y(0) - y(values[i]), rad = Math.min(4, h, bw / 2);
+            if (h > 0) s.append(svg('path', { fill: color,
+                d: `M${cx - bw / 2},${y(0)}v${-(h - rad)}q0,${-rad} ${rad},${-rad}h${bw - 2 * rad}q${rad},0 ${rad},${rad}v${h - rad}z` }));
+            if (r[key] != null && (i === peak || i === last))
+                s.append(svg('text', { x: cx, y: y(r[key]) - 6, 'text-anchor': 'middle', class: 'value' }, fmt(r[key])));
+            if ((last - i) % every === 0)
+                s.append(svg('text', { x: cx, y: H - 8, 'text-anchor': 'middle' }, axisLabel(r.month, i)));
+
+            if (r[key] == null) return;
+            const hit = svg('rect', { x: cx - band / 2, y: top, width: band, height: H - top - bottom, class: 'hit', tabindex: 0,
+                role: 'img', 'aria-label': `${label(r.month, true)}: ${fmt(r[key])}` });
+            const show = () => {
+                tip.replaceChildren();
+                const head = document.createElement('strong');
+                head.textContent = label(r.month, true) + (r.month === thisMonth ? ' (so far)' : '');
+                tip.append(head);
+                const lines = key === 'botSearches' ? [['botSearches', 'searches by bots']]
+                    : key === 'signups' ? [['signups', 'sign-ups'], ['signupsClaimed', 'have claimed a swim']]
+                    : [['humanSearches', 'searches by people'], ['humanVisitors', 'visitors'], ['loggedInSearches', 'signed-in searches']];
+                lines.forEach(([k, t]) => tip.append(document.createElement('br'), `${fmt(r[k])} ${t}`));
+                box.append(tip);
+                tip.hidden = false;
+                tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, cx - tip.offsetWidth / 2)) + 'px';
+                tip.style.top = Math.max(0, y(r[key]) - tip.offsetHeight - 26) + 'px';
+            };
+            hit.addEventListener('pointerenter', show);
+            hit.addEventListener('focus', show);
+            hit.addEventListener('pointerleave', () => tip.hidden = true);
+            hit.addEventListener('blur', () => tip.hidden = true);
+            s.append(hit);
+        });
+        box.replaceChildren(s);
+    }
+
+    const drawAll = () => { tip.hidden = true; document.querySelectorAll('.chart').forEach(draw); };
+
+    function fillTable() {
+        const t = document.getElementById('table');
+        const head = t.createTHead().insertRow();
+        ['Month', ...COLS.map(c => c[1])].forEach(h => {
+            const th = document.createElement('th');
+            th.scope = 'col';
+            th.textContent = h;
+            head.append(th);
+        });
+        const body = t.createTBody();
+        [...rows].reverse().forEach(r => {
+            const tr = body.insertRow();
+            tr.insertCell().textContent = label(r.month) + (r.month === thisMonth ? ' (so far)' : '');
+            COLS.forEach(([k]) => tr.insertCell().textContent = fmt(r[k]));
+        });
+    }
+
+    // One row per month from the first with any data, with no gaps
+    function mergeMonths({ searches, signups }) {
+        const months = [...searches, ...signups].map(r => r.month).sort();
+        if (!months.length) return [];
+        const out = [];
+        let [y, m] = months[0].split('-').map(Number);
+        for (let key = months[0]; key <= months.at(-1);) {
+            const found = searches.find(r => r.month === key);
+            const logging = searches.length && key >= searches[0].month;
+            const row = { month: key };
+            COLS.forEach(([k]) => row[k] = logging || k.startsWith('signups') ? 0 : null);
+            out.push(Object.assign(row, found, signups.find(r => r.month === key)));
+            if (++m > 12) { m = 1; y++; }
+            key = `${y}-${String(m).padStart(2, '0')}`;
+        }
+        return out;
+    }
+
+    async function load() {
+        const status = document.getElementById('status');
+        try {
+            const res = await fetch('/admin/searches/data');
+            if (res.status === 404) { status.textContent = 'Sign in with an admin account to see this page.'; return; }
+            if (!res.ok) throw new Error();
+            rows = mergeMonths(await res.json());
+            if (!rows.length) { status.textContent = 'Nothing to show yet.'; return; }
+            status.textContent = rows.at(-1).month === thisMonth ? `${label(thisMonth, true)} is still in progress.` : '';
+            document.getElementById('content').hidden = false;
+            drawAll();
+            fillTable();
+            addEventListener('resize', drawAll);
+        } catch {
+            status.textContent = "Couldn't load the search numbers. Please refresh to try again.";
+        }
+    }
+    load();
+</script>
+</body>
+</html>

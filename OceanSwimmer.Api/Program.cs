@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Caching.Memory;
 using OceanSwimmer.Api.Helpers;
+using OceanSwimmer.Api.Services;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Globalization;
@@ -150,6 +151,15 @@ builder.Services.AddHostedService(sp =>
         connStr!,
         sp.GetRequiredService<ILogger<LeaderboardRefreshService>>()));
 
+// Singleton as well as hosted, so the /notify endpoints share the same instance
+builder.Services.AddSingleton(sp =>
+    new UnclaimedResultsNotifier(
+        connStr!,
+        sp.GetRequiredService<IConfiguration>(),
+        sp.GetRequiredService<IHostEnvironment>(),
+        sp.GetRequiredService<ILogger<UnclaimedResultsNotifier>>()));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<UnclaimedResultsNotifier>());
+
 var app = builder.Build();
 
 app.UseForwardedHeaders(new ForwardedHeadersOptions
@@ -200,7 +210,16 @@ app.Use(async (context, next) =>
 
 // UseDefaultFiles removed — "/" is handled explicitly by MapGet below
 // so that we can inject server-side content for Googlebot.
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        // Browsers keep pages for days unless told otherwise, so people would
+        // miss updates. "no-cache" = check first; unchanged pages aren't re-sent.
+        if (ctx.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            ctx.Context.Response.Headers.CacheControl = "no-cache";
+    }
+});
 
 app.UseRouting();
 
@@ -410,7 +429,12 @@ app.MapPost("/auth/login-password", async (LoginRequest req, HttpContext ctx) =>
             false,
             user == null ? "no-such-user" : "invalid-password",
             ctx);
-        return Results.BadRequest(new { error = "Invalid email or password." });
+        // Same reply whatever went wrong. The login page adds a sign-up link when it sees the code.
+        return Results.BadRequest(new
+        {
+            error = "Invalid email or password. If you joined with Google or Facebook, use that button instead.",
+            code  = "bad-login"
+        });
     }
 
     if (!(bool)user.EmailVerified)
@@ -786,6 +810,117 @@ app.MapDelete("/swims/{oceanswimsId}/claim", async (int oceanswimsId, HttpContex
         new { userId, oceanswimsId });
 
     return Results.Ok();
+});
+
+
+// ---------------------------------------------------------------------------
+// UNCLAIMED RESULTS EMAIL  (see Services/UnclaimedResultsNotifier.cs)
+// ⚠️  Requires: auth_migration_008.sql
+// ---------------------------------------------------------------------------
+
+// Backs claim-results.html. The emailed token stands in for a login. Reading
+// is GET and changing is POST, because mail scanners open every link in an
+// email and must not be able to claim anything.
+app.MapGet("/notify/results", async (string? t, UnclaimedResultsNotifier notifier, HttpContext ctx) =>
+{
+    ctx.Response.Headers.CacheControl = "no-store";
+    var results = await notifier.GetLinkResultsAsync(t ?? "");
+    return results == null ? Results.NotFound() : Results.Ok(results);
+});
+
+app.MapPost("/notify/respond", async (NotifyRespondRequest req, UnclaimedResultsNotifier notifier) =>
+{
+    var state = await notifier.RespondAsync(req.Token ?? "", req.OceanSwimsId, req.Action ?? "");
+    return state == null ? Results.NotFound() : Results.Ok(new { state });
+});
+
+// Also called directly by Gmail / Apple Mail's own Unsubscribe button
+app.MapPost("/notify/unsubscribe", async (string? t, UnclaimedResultsNotifier notifier) =>
+    await notifier.UnsubscribeAsync(t ?? "") ? Results.Ok() : Results.NotFound());
+
+// Admin: who would be emailed, preview, send one now, and history
+app.MapGet("/admin/notify", async (HttpContext ctx, UnclaimedResultsNotifier notifier) =>
+    await IsAdminAsync(ctx)
+        ? Results.Content(await notifier.AdminPageAsync(), "text/html; charset=utf-8")
+        : Results.NotFound());
+
+app.MapGet("/admin/notify/preview/{userId:int}", async (int userId, HttpContext ctx, UnclaimedResultsNotifier notifier) =>
+{
+    if (!await IsAdminAsync(ctx)) return Results.NotFound();
+    var html = await notifier.PreviewAsync(userId);
+    return html == null ? Results.NotFound() : Results.Content(html, "text/html; charset=utf-8");
+});
+
+app.MapPost("/admin/notify/send/{userId:int}", async (int userId, HttpContext ctx, UnclaimedResultsNotifier notifier) =>
+{
+    if (!await IsAdminAsync(ctx)) return Results.NotFound();
+    // Locally, point the links at this machine rather than the live site
+    var baseUrl = app.Environment.IsDevelopment() ? $"{ctx.Request.Scheme}://{ctx.Request.Host}" : null;
+    var outcome = await notifier.SendToUserAsync(userId, period: null, dryRun: false, baseUrl: baseUrl);
+    return Results.Ok(new { outcome });
+});
+
+// Admin: numbers behind admin-searches.html, oldest month first
+// ⚠️  Requires: dbo.vw_SearchVolume_ByMonth (FarmResults\SearchLog_views.sql)
+// The last 4 months only, kept for 10 minutes: the view reads the raw search
+// log, which only gets bigger.
+app.MapGet("/admin/searches/data", async (HttpContext ctx, IMemoryCache cache) =>
+{
+    if (!await IsAdminAsync(ctx)) return Results.NotFound();
+
+    const string cacheKey = "admin-site-stats";
+    if (cache.TryGetValue(cacheKey, out object? cached)) return Results.Ok(cached);
+
+    var now  = DateTime.UtcNow;
+    var from = new DateTime(now.Year, now.Month, 1).AddMonths(-3);
+    using var conn = new SqlConnection(connStr);
+    var searches = await conn.QueryAsync(@"
+        SELECT CONVERT(char(7), SVM.[Month], 126) AS month,
+               ISNULL(SVM.HumanSearches, 0)    AS humanSearches,
+               ISNULL(SVM.HumanVisitors, 0)    AS humanVisitors,
+               ISNULL(SVM.LoggedInSearches, 0) AS loggedInSearches,
+               ISNULL(SVM.LoggedInUsers, 0)    AS loggedInUsers,
+               ISNULL(SVM.BotSearches, 0)      AS botSearches,
+               ISNULL(SVM.LocalSearches, 0)    AS localSearches,
+               ISNULL(SVM.TotalLogged, 0)      AS totalLogged
+        FROM dbo.vw_SearchVolume_ByMonth AS SVM
+        WHERE SVM.[Month] >= @from
+        ORDER BY SVM.[Month]", new { from }, commandTimeout: 60);
+
+    // Leaves out our own +test accounts. Deleted accounts can't be counted.
+    var signups = await conn.QueryAsync(@"
+        SELECT CONVERT(char(7), USR.CreatedAt, 126) AS month,
+               COUNT(*) AS signups,
+               COUNT(CLM.UserId) AS signupsClaimed
+        FROM auth.Users AS USR
+        LEFT JOIN (SELECT DISTINCT ARS.UserId FROM auth.AthleteResults AS ARS) AS CLM
+          ON CLM.UserId = USR.UserId
+        WHERE USR.CreatedAt >= @from
+          AND USR.Email NOT LIKE '%+test%'
+        GROUP BY CONVERT(char(7), USR.CreatedAt, 126)
+        ORDER BY month", new { from });
+
+    var stats = new { searches, signups };
+    cache.Set(cacheKey, (object)stats, TimeSpan.FromMinutes(10));
+    return Results.Ok(stats);
+});
+
+// Admin: the latest 500 login attempts, behind admin-logins.html
+app.MapGet("/admin/logins/data", async (HttpContext ctx) =>
+{
+    if (!await IsAdminAsync(ctx)) return Results.NotFound();
+    using var conn = new SqlConnection(connStr);
+    var logins = await conn.QueryAsync(@"
+        SELECT TOP (500)
+               LGN.LoggedAt AS loggedAt, LGN.Email AS email, LGN.AuthProvider AS authProvider,
+               LGN.Success AS success, LGN.FailureReason AS failureReason,
+               LGN.IpAddress AS ipAddress, LGN.UserAgent AS userAgent,
+               CAST(CASE WHEN USR.IsAdmin = 1 OR LGN.Email LIKE '%+test%' OR LGN.IpAddress = '::1'
+                         THEN 1 ELSE 0 END AS bit) AS isOwn
+        FROM auth.LoginLog AS LGN
+        LEFT JOIN auth.Users AS USR ON USR.UserId = LGN.UserId
+        ORDER BY LGN.LogId DESC");
+    return Results.Ok(logins);
 });
 
 
@@ -2132,6 +2267,14 @@ app.MapGet("/results/{slug}", async (string slug, IWebHostEnvironment env) =>
 
 app.Run();
 
+async Task<bool> IsAdminAsync(HttpContext ctx)
+{
+    if (!int.TryParse(ctx.User.FindFirst("userId")?.Value, out var userId)) return false;
+    using var conn = new SqlConnection(connStr);
+    return await conn.QueryFirstOrDefaultAsync<bool?>(
+        "SELECT IsAdmin FROM auth.Users WHERE UserId = @userId", new { userId }) ?? false;
+}
+
 // ── Login log helper ─────────────────────────────────────────────────────────
 // Writes one row to auth.LoginLog per login attempt. Wrapped in try/catch so
 // a logging failure (e.g. transient DB blip) never breaks the actual sign-in.
@@ -2314,6 +2457,7 @@ record LoginRequest(string Email, string Password);
 record ForgotPasswordRequest(string Email);
 record ResetPasswordRequest(string Token, string NewPassword);
 record UpdateSettingsRequest(bool NotifyUnclaimedResults);
+record NotifyRespondRequest(string? Token, int OceanSwimsId, string? Action);
 record DeleteAccountRequest(string EmailConfirmation);
 record SaveRivalRequest(string? Forename, string? Surname, List<int>? ExcludedIds);
 

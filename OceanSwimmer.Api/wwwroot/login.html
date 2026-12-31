@@ -238,6 +238,13 @@
                 window.location.href = '/';
             } else {
                 showMsg(data.error || 'Sign in failed.', 'error');
+                if (data.code === 'bad-login') {
+                    const link = document.createElement('a');
+                    link.href = '/register.html';
+                    link.textContent = 'Create an account';
+                    link.style.color = 'inherit';
+                    document.getElementById('msg').append(' New here? ', link, '.');
+                }
             }
         } catch {
             showMsg('Something went wrong. Please try again.', 'error');

@@ -1041,6 +1041,7 @@
                     <button class="btn-panel-toggle" id="mySwimsPanelBtn"      onclick="toggleMySwims()">★ My Results</button>
                     <button class="btn-panel-toggle" id="swimsToClaimBtn" onclick="toggleSwimsToClaim()">☆ Results to Claim</button>
                     <a href="/athlete.html" style="font-size:13px; color:#666; white-space:nowrap;">Full Profile</a>
+                    ${currentUser.isAdmin ? '<a href="/admin/notify" style="font-size:13px; color:#666; white-space:nowrap;">Admin</a>' : ''}
                     <button class="btn-logout" onclick="logout()">Logout</button>`;
             } else {
                 bar.innerHTML = `
@@ -1104,6 +1105,18 @@
 
         // ── Claim All ────────────────────────────────────────────────
 
+        // True when a row carries exactly the user's registered name. Ignores
+        // case and stray spaces, which are common in imported results. Bulk
+        // claims must only ever use these rows: name search is a "contains"
+        // match (Marc also finds Marcus) and near matches are other surnames.
+        function isOwnName(r) {
+            const norm = s => (s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            const forename = norm(currentUser?.swimmerForename);
+            const surname  = norm(currentUser?.swimmerSurname);
+            return !!forename && !!surname &&
+                norm(r.forename) === forename && norm(r.surname) === surname;
+        }
+
         function updateClaimAllBtn() {
             const btn = document.getElementById('claimAllBtn');
             const msg = document.getElementById('claimAllMsg');
@@ -1121,9 +1134,7 @@
             const hasRegisteredName = !!(currentUser.swimmerForename && currentUser.swimmerSurname);
             let ownRows;
             if (hasRegisteredName) {
-                ownRows = rows.filter(r =>
-                    (r.forename || '').toLowerCase() === currentUser.swimmerForename.toLowerCase() &&
-                    (r.surname  || '').toLowerCase() === currentUser.swimmerSurname.toLowerCase());
+                ownRows = rows.filter(isOwnName);
             } else if (isSingleRaceView) {
                 // A full race listing and we don't yet know the user's own
                 // name — we can't tell whether any row is theirs, so don't
@@ -1171,9 +1182,7 @@
             const hasRegisteredName = !!(currentUser?.swimmerForename && currentUser?.swimmerSurname);
             let ownRows;
             if (hasRegisteredName) {
-                ownRows = rows.filter(r =>
-                    (r.forename || '').toLowerCase() === currentUser.swimmerForename.toLowerCase() &&
-                    (r.surname  || '').toLowerCase() === currentUser.swimmerSurname.toLowerCase());
+                ownRows = rows.filter(isOwnName);
             } else if (isSingleRaceView) {
                 ownRows = [];
             } else {
@@ -1772,6 +1781,7 @@
             const unclaimed   = swimsToClaimData.filter(r => !claimedSwimIds.has(r.oceanswimsId));
             const recentRows  = unclaimed.filter(r => r.raceDate && new Date(r.raceDate) >= cutoff);
             const toShow      = swimsToClaimRecent ? recentRows : unclaimed;
+            const ownCount    = toShow.filter(isOwnName).length;
 
             if (unclaimed.length === 0) {
                 wrap.innerHTML = `
@@ -1829,9 +1839,11 @@
                             <span style="font-size:13px;font-weight:400;color:#888;">${unclaimed.length} unclaimed</span>
                             ${recentBtnHtml}
                         </h3>
-                        <button class="btn-panel-toggle" onclick="claimAllInPanel()" style="font-size:12px;">
-                            ★ Claim All Shown
-                        </button>
+                        ${ownCount ? `
+                        <button class="btn-panel-toggle" onclick="claimAllInPanel()" style="font-size:12px;"
+                                title="Claims results under your exact name. Claim similar names one at a time.">
+                            ★ Claim All in My Name (${ownCount})
+                        </button>` : ''}
                     </div>
                     ${noTodayMsg}
                     ${rows ? `
@@ -1862,7 +1874,9 @@
             const toShow    = swimsToClaimRecent
                 ? unclaimed.filter(r => r.raceDate && new Date(r.raceDate) >= cutoff)
                 : unclaimed;
-            const ids = toShow.map(r => r.oceanswimsId).filter(Boolean);
+            // Own name only. The server keeps one claim per race, so sending a
+            // similar name from the same race could take the user's own slot.
+            const ids = toShow.filter(isOwnName).map(r => r.oceanswimsId).filter(Boolean);
             if (!ids.length) return;
 
             try {

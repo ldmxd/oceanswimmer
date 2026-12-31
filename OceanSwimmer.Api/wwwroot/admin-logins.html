@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Logins – OceanSwimmer admin</title>
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="/images/favicon.ico" />
+    <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0 auto; padding: 1.5rem; max-width: 1240px; color: #191919; }
+        nav { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
+        a { color: #0066cc; }
+        nav [aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
+        h1 { font-size: 1.5rem; margin: 1.2rem 0 .3rem; }
+        .muted { color: #666; font-size: 14px; margin: 0 0 1rem; }
+        label { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; min-height: 32px; cursor: pointer; }
+        .scroll { overflow-x: auto; margin-top: .6rem; }
+        table { border-collapse: collapse; font-size: 14px; width: 100%; }
+        th, td { padding: 8px 12px; border-bottom: 1px solid #e6e6e6; text-align: left; white-space: nowrap; }
+        th:first-child, td:first-child { padding-left: 0; }
+        thead th { color: #666; font-weight: 600; }
+        .failed { color: #b91c1c; font-weight: 600; }
+        .ip { color: #666; font-size: 13px; }
+    </style>
+</head>
+<body>
+    <nav aria-label="Admin">
+        <a href="/">← Back to site</a>
+        <a href="/admin/notify">Emails</a>
+        <a href="/admin-searches.html">Site stats</a>
+        <a href="/admin-logins.html" aria-current="page">Logins</a>
+    </nav>
+    <h1>Logins</h1>
+    <p class="muted" id="status" role="status">Loading…</p>
+    <div id="content" hidden>
+        <label><input type="checkbox" id="hideOwn" /> Hide admin and test logins</label>
+        <label style="margin-left:18px"><input type="checkbox" id="failedOnly" /> Failed only</label>
+        <div class="scroll">
+            <table>
+                <thead><tr>
+                    <th scope="col">When</th><th scope="col">Who</th><th scope="col">Signed in with</th>
+                    <th scope="col">Result</th><th scope="col">Device</th><th scope="col">IP address</th>
+                </tr></thead>
+                <tbody id="rows"></tbody>
+            </table>
+        </div>
+    </div>
+
+<script>
+    const METHODS = { Local: 'Password', EmailVerification: 'Email link (new account)' };
+    const REASONS = {
+        'no-such-user': 'No password account with that email',
+        'invalid-password': 'Wrong password',
+        'unverified-email': "Hasn't verified their email",
+        'missing-credentials': 'Left a field blank'
+    };
+    const byId = id => document.getElementById(id);
+    let logins = [];
+
+    function device(ua) {
+        ua = ua || '';
+        const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
+            : /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+        const browser = /Edg/.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome'
+            : /Safari/.test(ua) ? 'Safari' : '';
+        return [os, browser].filter(Boolean).join(', ') || 'Unknown';
+    }
+
+    function render() {
+        const shown = logins.filter(l => !(byId('hideOwn').checked && l.isOwn) && !(byId('failedOnly').checked && l.success));
+        const failed = shown.filter(l => !l.success).length;
+        byId('status').textContent = shown.length
+            ? `Showing ${shown.length} login${shown.length === 1 ? '' : 's'}, ${failed} failed. Newest first, in your local time.`
+            : 'No logins match.';
+        byId('rows').replaceChildren(...shown.map(l => {
+            const tr = document.createElement('tr');
+            // textContent only: the email is whatever somebody typed
+            const cell = (text, cls) => {
+                const td = tr.insertCell();
+                td.textContent = text;
+                if (cls) td.className = cls;
+                return td;
+            };
+            cell(new Date(l.loggedAt + 'Z').toLocaleString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }));
+            cell(l.email || '(blank)');
+            cell(METHODS[l.authProvider] || l.authProvider);
+            if (l.success) cell('OK'); else cell(REASONS[l.failureReason] || l.failureReason || 'Failed', 'failed');
+            cell(device(l.userAgent)).title = l.userAgent || '';
+            cell(l.ipAddress === '::1' ? 'This PC (localhost)' : l.ipAddress || '', 'ip');
+            return tr;
+        }));
+    }
+
+    async function load() {
+        try {
+            const res = await fetch('/admin/logins/data');
+            if (res.status === 404) { byId('status').textContent = 'Sign in with an admin account to see this page.'; return; }
+            if (!res.ok) throw new Error();
+            logins = await res.json();
+            byId('content').hidden = false;
+            byId('hideOwn').onchange = byId('failedOnly').onchange = render;
+            render();
+        } catch {
+            byId('status').textContent = "Couldn't load the logins. Please refresh to try again.";
+        }
+    }
+    load();
+</script>
+</body>
+</html>
