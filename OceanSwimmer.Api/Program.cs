@@ -34,6 +34,16 @@ builder.Services.AddAuthentication(options =>
 .AddCookie("Cookies", options =>
 {
     options.Cookie.SameSite = SameSiteMode.Lax;
+
+    // Stay signed in for 30 days, restarting as people keep visiting. Set here
+    // so it covers password, email link, Google and Facebook sign-ins alike.
+    options.ExpireTimeSpan    = TimeSpan.FromDays(30);
+    options.SlidingExpiration = true;
+    options.Events.OnSigningIn = ctx =>
+    {
+        ctx.Properties.IsPersistent = true;
+        return Task.CompletedTask;
+    };
 })
 .AddGoogle("Google", options =>
 {
