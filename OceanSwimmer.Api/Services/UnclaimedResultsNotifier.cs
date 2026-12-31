@@ -487,6 +487,11 @@ public class UnclaimedResultsNotifier : BackgroundService
         return $"<!DOCTYPE html><meta charset=\"utf-8\"><title>Preview</title><p style=\"font-family:sans-serif;background:#fff7d6;padding:10px\">Preview only, links won't work. Subject: <b>{HtmlEncode(mail.Subject)}</b></p>{mail.Html}";
     }
 
+    // The database server's clock is UTC
+    public static string SydneyTime(DateTime? utc) => utc == null ? "" : TimeZoneInfo
+        .ConvertTimeFromUtc(DateTime.SpecifyKind(utc.Value, DateTimeKind.Utc), Sydney)
+        .ToString("d MMM yyyy, h:mm tt", CultureInfo.InvariantCulture);
+
     public async Task<string> AdminPageAsync()
     {
         using var conn = new SqlConnection(_connStr);
@@ -507,12 +512,12 @@ public class UnclaimedResultsNotifier : BackgroundService
             <p style=""display:flex;gap:18px""><a href=""/"">← Back to site</a><b>Emails</b><a href=""/admin-searches.html"">Site stats</a><a href=""/admin-logins.html"">Logins</a></p><h1>Unclaimed results emails</h1><p>Schedule mode: <b>{E(ScheduledMode())}</b></p>
             <h2>Would be emailed now</h2><table><tr><th>User</th><th>Email</th><th>New results</th><th>Last sent</th><th></th><th></th></tr>");
         foreach (var u in users)
-            sb.Append($@"<tr><td>{E(u.UserId)}</td><td>{E(u.Email)}</td><td>{E(u.NewResults)}</td><td>{E(u.NotifyLastSentAt)}</td>
+            sb.Append($@"<tr><td>{E(u.UserId)}</td><td>{E(u.Email)}</td><td>{E(u.NewResults)}</td><td>{E(SydneyTime((DateTime?)u.NotifyLastSentAt))}</td>
                 <td><a href=""/admin/notify/preview/{E(u.UserId)}"" target=""_blank"">Preview</a></td>
                 <td><button data-id=""{E(u.UserId)}"" data-email=""{E(u.Email)}"">Send now</button></td></tr>");
-        sb.Append("</table><h2>History</h2><table><tr><th>When</th><th>Month</th><th>Email</th><th>Status</th><th>Results</th><th>Error</th></tr>");
+        sb.Append("</table><h2>History</h2><table><tr><th>When (Sydney)</th><th>Month</th><th>Email</th><th>Status</th><th>Results</th><th>Error</th></tr>");
         foreach (var h in history)
-            sb.Append($"<tr><td>{E(h.CreatedAt)}</td><td>{E(h.Period ?? "manual")}</td><td>{E(h.Email)}</td><td>{E(h.Status)}</td><td>{E(h.ResultCount)}</td><td>{E(h.Error)}</td></tr>");
+            sb.Append($"<tr><td>{E(SydneyTime((DateTime?)h.CreatedAt))}</td><td>{E(h.Period ?? "manual")}</td><td>{E(h.Email)}</td><td>{E(h.Status)}</td><td>{E(h.ResultCount)}</td><td>{E(h.Error)}</td></tr>");
         sb.Append(@"</table><script>
             document.querySelectorAll('button').forEach(b => b.onclick = async () => {
                 if (!confirm('Send a real email to ' + b.dataset.email + '?')) return;
